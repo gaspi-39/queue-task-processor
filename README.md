@@ -1,6 +1,6 @@
 # Async Task Processor
 
-Proyecto de aprendizaje: una API que recibe tareas pesadas, las encola y las procesa con workers en background, con reintentos, prioridades, tareas programadas y manejo de errores.
+Proyecto de aprendizaje: una API que recibe tareas pesadas, las encola y las procesa con workers en background, con reintentos, prioridades, tareas programadas, consulta de estado y manejo de errores. Todo el sistema se levanta con Docker Compose.
 
 **Stack:** Spring Boot 3.5, Java 21, PostgreSQL, RabbitMQ, Docker Compose.
 
@@ -14,15 +14,16 @@ Proyecto de aprendizaje: una API que recibe tareas pesadas, las encola y las pro
 flowchart LR
     Client([Cliente]) -->|"POST /tasks"| Controller["TaskController"]
     Client -->|"POST /tasks/schedule"| Controller
+    Client -->|"GET /tasks/{id}, GET /tasks"| Controller
     Controller --> Service["TaskService"]
     Service -->|"save, status=PENDING"| DB[("Postgres")]
     Service -->|"convertAndSend(id)"| Exchange{{"task.exchange"}}
     Service -->|"convertAndSend(id) + x-delay"| Delayed{{"task.delayed.exchange"}}
     Exchange --> Queue[["task.queue"]]
     Delayed -->|"después del delay"| Queue
-    Queue -->|"@RabbitListener"| Worker["TaskWorker"]
+    Queue -->|"@RabbitListener"| Worker["TaskWorker<br/>(container worker)"]
     Worker -->|"PROCESSING → DONE/FAILED"| DB
-    Cron["PeriodicTaskJob<br/>@Scheduled"] -->|"createTask()"| Service
+    Cron["PeriodicTaskJob<br/>@Scheduled (container api)"] -->|"createTask()"| Service
     Controller -->|"202 Accepted + id"| Client
 ```
 
@@ -36,16 +37,28 @@ Tareas programadas: `POST /tasks/schedule` recibe `{ type, payload, scheduleFor 
 
 Además, `PeriodicTaskJob` corre con `@Scheduled` y encola una tarea `type=periodic` llamando al mismo `TaskService.createTask`. El cron se configura con `task.periodic.cron` (default cada 5 minutos; en dev está cada minuto). Es un scheduler en proceso: si la app está apagada, el tick se pierde.
 
+Consulta de estado: `GET /tasks/{id}` devuelve el detalle de una tarea (`id`, `status`, `createdAt`, `scheduleFor`, `tries`, `result`). `GET /tasks?status=PENDING&page=0&size=20` devuelve un `Page<TaskResponse>` paginado con `content`, `totalElements`, `totalPages`, etc.; `status` es opcional y el default es `size=20` ordenado por `createdAt` descendente. `GET /tasks/failed` es un atajo para `status=FAILED`. Con esos GETs se puede seguir el ciclo `PENDING → PROCESSING → DONE/FAILED` sin mirar la base ni los logs.
+
 ## Cómo levantarlo
 
+**Full stack (recomendado):** una sola imagen para los cuatro servicios.
+
 ```bash
-docker compose up -d       # Postgres (host:5433) + RabbitMQ
-./mvnw spring-boot:run      # API en http://localhost:8080
+docker compose up -d --build   # api + worker + Postgres + RabbitMQ
 ```
+
+**Modo local:** solo infraestructura en Docker y la app corriendo desde Maven.
+
+```bash
+docker compose up -d postgres rabbitmq
+./mvnw spring-boot:run
+```
+
+No usar los dos modos a la vez: habría dos workers y dos schedulers. En full stack, `api` corre con el listener de Rabbit apagado y el scheduler prendido; `worker` corre sin servidor web (`SPRING_MAIN_WEB_APPLICATION_TYPE=none`) y con el scheduler apagado (`TASK_PERIODIC_ENABLED=false`). Ambos usan la imagen `async-task-processor:local` y se conectan a `postgres:5432` y `rabbitmq:5672` por nombre de servicio dentro de la red de Compose. `depends_on` espera a los healthchecks de Postgres y Rabbit antes de arrancar la app.
 
 RabbitMQ management UI: http://localhost:15672 (`guest`/`guest`)
 
-Postgres se publica en el puerto **5433** para no chocar con un PostgreSQL local en 5432. Desde el host se conecta con `psql -h localhost -p 5433 -U taskuser -d taskdb` (password `taskpass`).
+Postgres se publica en el puerto **5433** para no chocar con un PostgreSQL local en 5432. Desde el host se conecta con `psql -h localhost -p 5433 -U taskuser -d taskdb` (password `taskpass`). Dentro de la red de Compose el puerto es el `5432`.
 
 ```bash
 curl -X POST http://localhost:8080/tasks \
@@ -61,6 +74,14 @@ curl -X POST http://localhost:8080/tasks/schedule \
   -d "{\"type\": \"demo\", \"payload\": \"scheduled\", \"scheduleFor\": \"$(date -u -d '+1 minute' '+%Y-%m-%dT%H:%M:%SZ')\"}"
 ```
 
+Consultar una tarea y listar las fallidas:
+
+```bash
+curl http://localhost:8080/tasks/<id>
+curl 'http://localhost:8080/tasks?status=FAILED&page=0&size=5'
+curl http://localhost:8080/tasks/failed
+```
+
 ## Estado
 
 Proyecto en curso, construido objetivo por objetivo:
@@ -69,8 +90,8 @@ Proyecto en curso, construido objetivo por objetivo:
 - [x] **Objetivo 2** — Worker que consume y procesa
 - [x] **Objetivo 3** — Reintentos con backoff exponencial
 - [x] **Objetivo 4** — Dead Letter Queue
-- [x] **Objetivo 5** — Colas de prioridad *(implementado, confirmando en vivo)*
+- [x] **Objetivo 5** — Colas de prioridad *(x-max-priority=10)*
 - [x] **Objetivo 6** — Tareas programadas *(delayed exchange + job `@Scheduled`)*
-- [ ] **Objetivo 7** — Endpoint de consulta de estado
-- [ ] **Objetivo 8** — Dockerizar todo el sistema (API + worker + broker)
+- [x] **Objetivo 7** — Endpoint de consulta de estado
+- [x] **Objetivo 8** — Dockerizar todo el sistema (API + worker + broker)
 - [ ] **Objetivo 9** — Escalar workers + idempotencia
