@@ -1,4 +1,42 @@
+
+x-app: &app
+  image: async-task-processor:local
+  build: .
+  depends_on:
+    rabbitmq:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+
+      
 services:
+  api:
+    <<: *app
+    ports: ["8080:8080"]
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/taskdb
+      - SPRING_DATASOURCE_USERNAME=taskuser
+      - SPRING_DATASOURCE_PASSWORD=taskpass
+      - SPRING_RABBITMQ_HOST=rabbitmq
+      - SPRING_RABBITMQ_PORT=5672
+      - SPRING_RABBITMQ_USERNAME=guest
+      - SPRING_RABBITMQ_PASSWORD=guest
+      - SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP=false
+      - TASK_PERIODIC_ENABLED=true
+  worker:
+    <<: *app
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/taskdb
+      - SPRING_DATASOURCE_USERNAME=taskuser
+      - SPRING_DATASOURCE_PASSWORD=taskpass
+      - SPRING_RABBITMQ_HOST=rabbitmq
+      - SPRING_RABBITMQ_PORT=5672
+      - SPRING_RABBITMQ_USERNAME=guest
+      - SPRING_RABBITMQ_PASSWORD=guest
+      - SPRING_MAIN_WEB_APPLICATION_TYPE=none
+      - TASK_PERIODIC_ENABLED=false
+
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -10,12 +48,22 @@ services:
       - "5433:5432"
     volumes:
       - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskuser -d taskdb"]
+      interval: "5s"
+      timeout: "5s"
+      retries: 10
 
   rabbitmq:
     image: heidiks/rabbitmq-delayed-message-exchange:4.2.0-management
     ports:
       - "5672:5672"   # AMQP (lo usa la app)
       - "15672:15672" # UI de management (http://localhost:15672, guest/guest)
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
+      interval: "10s"
+      timeout: "10s"
+      retries: 10
 
 volumes:
   pg-data:
